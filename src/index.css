@@ -1,0 +1,111 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Fraunces", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-charcoal-950: #0d0c0b;
+  --color-charcoal-900: #121110;
+  --color-charcoal-850: #171513;
+  --color-charcoal-800: #1d1a17;
+  --color-charcoal-750: #24201c;
+  --color-charcoal-700: #2c2722;
+
+  --color-saffron-400: #f2be54;
+  --color-saffron-500: #e6a832;
+  --color-saffron-600: #c98c1c;
+  --color-cream: #f5efe6;
+  --color-stone-warm: #a89f91;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #121110;
+    color: #f5efe6;
+    scroll-behavior: smooth;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Subtle custom scrollbar for dark theme */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Respect reduced motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Dedicated print layout for Printable QR Table Tent Cards */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #111111 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-qr-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 10mm !important;
+  }
+
+  .print-qr-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    border: 1.5px solid #1c1917 !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+    box-shadow: none !important;
+    padding: 8mm !important;
+    border-radius: 8px !important;
+  }
+
+  .print-qr-card * {
+    color: #111111 !important;
+  }
+
+  .print-qr-accent {
+    color: #9a6507 !important;
+  }
+}

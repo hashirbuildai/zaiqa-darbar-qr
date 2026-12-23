@@ -1,0 +1,6 @@
+{
+  "name": "Zaiqa Darbar — QR Table Ordering",
+  "description": "Mobile-first QR table ordering and call waiter system for Zaiqa Darbar Restaurant, Gulberg III, Lahore.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
