@@ -1,424 +1,46 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
-import {
-  CartItem,
-  MenuItem,
-  OrderStatus,
-  TableInfo,
-  TableOrder,
-  ToastMessage,
-  WaiterCall,
-  WaiterCallStatus,
-  WaiterReason,
-} from './types';
-import {
-  getWaiterCooldownExpiry,
-  isAdminRoute,
-  loadAdminAuth,
-  loadMenu,
-  loadOrders,
-  loadTables,
-  loadWaiterCalls,
-  nextOrderId,
-  nextWaiterCallId,
-  readTableFromUrl,
-  resetAllDemoData,
-  saveAdminAuth,
-  saveMenu,
-  saveOrders,
-  saveTables,
-  saveWaiterCalls,
-  setWaiterCooldownExpiry,
-  STORAGE_KEYS,
-  WAITER_COOLDOWN_SECONDS,
-} from './utils/storage';
-import { DemoBadge } from './components/DemoBadge';
-import { TablePickerView } from './components/TablePickerView';
-import { CustomerMenuView } from './components/CustomerMenuView';
-import { AdminDashboard } from './components/AdminDashboard';
-import { ToastStack } from './components/Toast';
-
-export default function App() {
-  const [menu, setMenu] = useState<MenuItem[]>(() => loadMenu());
-  const [tables, setTables] = useState<TableInfo[]>(() => loadTables());
-  const [orders, setOrders] = useState<TableOrder[]>(() => loadOrders());
-  const [waiterCalls, setWaiterCalls] = useState<WaiterCall[]>(() => loadWaiterCalls());
-  const [isAdmin, setIsAdmin] = useState<boolean>(() => isAdminRoute());
-  const [isAdminAuthed, setIsAdminAuthed] = useState<boolean>(() => loadAdminAuth());
-  const [tableCode, setTableCode] = useState<string | null>(() => readTableFromUrl());
-  const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const [cooldownRemaining, setCooldownRemaining] = useState<number>(0);
-
-  const pushToast = useCallback(
-    (
-      title: string,
-      description?: string,
-      variant: ToastMessage['variant'] = 'success'
-    ) => {
-      const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      setToasts((prev) => [...prev.slice(-3), { id, title, description, variant }]);
-      window.setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 4200);
-    },
-    []
-  );
-
-  const dismissToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  }, []);
-
-  // Sync URL navigation (back/forward, hash changes)
-  useEffect(() => {
-    const syncFromUrl = () => {
-      setIsAdmin(isAdminRoute());
-      setTableCode(readTableFromUrl());
-    };
-    window.addEventListener('popstate', syncFromUrl);
-    window.addEventListener('hashchange', syncFromUrl);
-    return () => {
-      window.removeEventListener('popstate', syncFromUrl);
-      window.removeEventListener('hashchange', syncFromUrl);
-    };
-  }, []);
-
-  // Cross-tab localStorage live sync (useful when customer & admin are open in two tabs!)
-  useEffect(() => {
-    const handleStorage = (e: StorageEvent) => {
-      if (e.key === STORAGE_KEYS.menu) setMenu(loadMenu());
-      if (e.key === STORAGE_KEYS.tables) setTables(loadTables());
-      if (e.key === STORAGE_KEYS.orders) setOrders(loadOrders());
-      if (e.key === STORAGE_KEYS.waiterCalls) setWaiterCalls(loadWaiterCalls());
-    };
-    window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
-  }, []);
-
-  // Tick duplicate-call cooldown timer for active table
-  useEffect(() => {
-    if (!tableCode) {
-      setCooldownRemaining(0);
-      return;
-    }
-    const updateTick = () => {
-      const expiresAt = getWaiterCooldownExpiry(tableCode);
-      const secs = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
-      setCooldownRemaining(secs);
-    };
-    updateTick();
-    const interval = window.setInterval(updateTick, 1000);
-    return () => window.clearInterval(interval);
-  }, [tableCode]);
-
-  const navigateToTable = useCallback((code: string) => {
-    const url = new URL(window.location.href);
-    url.pathname = url.pathname.replace(/\/admin\/?$/, '/') || '/';
-    url.searchParams.set('table', code);
-    url.hash = '';
-    window.history.pushState({}, '', `${url.pathname}?${url.searchParams.toString()}`);
-    setIsAdmin(false);
-    setTableCode(code);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
-
-  const navigateToTablePicker = useCallback(() => {
-    const url = new URL(window.location.href);
-    url.pathname = url.pathname.replace(/\/admin\/?$/, '/') || '/';
-    url.searchParams.delete('table');
-    url.hash = '';
-    window.history.pushState({}, '', url.pathname);
-    setIsAdmin(false);
-    setTableCode(null);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
-
-  const navigateToAdmin = useCallback(() => {
-    const url = new URL(window.location.href);
-    url.hash = '#/admin';
-    window.history.pushState({}, '', `${url.pathname}${url.search}#/admin`);
-    setIsAdmin(true);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
-
-  const toggleAdminRoute = useCallback(() => {
-    if (isAdmin) {
-      if (tableCode) {
-        navigateToTable(tableCode);
-      } else {
-        navigateToTablePicker();
-      }
-    } else {
-      navigateToAdmin();
-    }
-  }, [isAdmin, tableCode, navigateToAdmin, navigateToTable, navigateToTablePicker]);
-
-  const activeTableInfo = useMemo(
-    () => (tableCode ? tables.find((t) => t.code === tableCode) : undefined),
-    [tableCode, tables]
-  );
-
-  const activeTableOrders = useMemo(
-    () =>
-      tableCode ? orders.filter((o) => o.tableCode === tableCode) : [],
-    [orders, tableCode]
-  );
-
-  // Customer actions
-  const handleCallWaiter = useCallback(
-    (reason: WaiterReason) => {
-      if (!tableCode) return;
-      const now = Date.now();
-      const expiresAt = getWaiterCooldownExpiry(tableCode);
-      if (expiresAt > now) {
-        const secs = Math.ceil((expiresAt - now) / 1000);
-        pushToast(
-          `Waiter already notified`,
-          `Please wait ${secs} seconds before sending another alert for Table ${tableCode}.`,
-          'warning'
-        );
-        return;
-      }
-
-      const tableLabel = activeTableInfo?.label ?? `Table ${tableCode}`;
-      const nowIso = new Date().toISOString();
-      const newCall: WaiterCall = {
-        id: nextWaiterCallId(waiterCalls),
-        tableCode,
-        tableLabel,
-        message: `Waiter Required — ${tableLabel}`,
-        reason,
-        status: 'pending',
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-
-      const updated = [newCall, ...waiterCalls];
-      setWaiterCalls(updated);
-      saveWaiterCalls(updated);
-
-      const nextExpiry = now + WAITER_COOLDOWN_SECONDS * 1000;
-      setWaiterCooldownExpiry(tableCode, nextExpiry);
-      setCooldownRemaining(WAITER_COOLDOWN_SECONDS);
-
-      pushToast(
-        `Waiter Required — ${tableLabel}`,
-        `Alert sent (${reason}). A server is on the way.`,
-        'success'
-      );
-    },
-    [tableCode, activeTableInfo, waiterCalls, pushToast]
-  );
-
-  const handlePlaceOrder = useCallback(
-    (items: CartItem[], orderNote: string): TableOrder => {
-      const code = tableCode ?? '01';
-      const tableLabel = activeTableInfo?.label ?? `Table ${code}`;
-      const subtotal = items.reduce((sum, i) => sum + i.price * i.quantity, 0);
-      const nowIso = new Date().toISOString();
-      const newOrder: TableOrder = {
-        id: nextOrderId(orders),
-        tableCode: code,
-        tableLabel,
-        items,
-        orderNote: orderNote.trim(),
-        subtotal,
-        total: subtotal,
-        status: 'pending',
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-      const updated = [newOrder, ...orders];
-      setOrders(updated);
-      saveOrders(updated);
-      pushToast(
-        `Order ${newOrder.id} received`,
-        `Sent to kitchen for ${tableLabel}.`,
-        'success'
-      );
-      return newOrder;
-    },
-    [tableCode, activeTableInfo, orders, pushToast]
-  );
-
-  // Admin actions
-  const handleAdminLogin = useCallback(() => {
-    setIsAdminAuthed(true);
-    saveAdminAuth(true);
-    pushToast('Signed in to Admin', 'Live orders and waiter calls are ready.', 'success');
-  }, [pushToast]);
-
-  const handleAdminLogout = useCallback(() => {
-    setIsAdminAuthed(false);
-    saveAdminAuth(false);
-    pushToast('Signed out', undefined, 'info');
-  }, [pushToast]);
-
-  const handleUpdateOrderStatus = useCallback(
-    (orderId: string, status: OrderStatus) => {
-      const updated = orders.map((o) =>
-        o.id === orderId ? { ...o, status, updatedAt: new Date().toISOString() } : o
-      );
-      setOrders(updated);
-      saveOrders(updated);
-      pushToast(`Order ${orderId} updated`, `Status set to ${status}.`, 'success');
-    },
-    [orders, pushToast]
-  );
-
-  const handleUpdateWaiterCallStatus = useCallback(
-    (callId: string, status: WaiterCallStatus) => {
-      const updated = waiterCalls.map((c) =>
-        c.id === callId ? { ...c, status, updatedAt: new Date().toISOString() } : c
-      );
-      setWaiterCalls(updated);
-      saveWaiterCalls(updated);
-      pushToast(
-        status === 'acknowledged' ? 'Waiter call acknowledged' : 'Waiter call handled',
-        `Updated alert ${callId}.`,
-        'info'
-      );
-    },
-    [waiterCalls, pushToast]
-  );
-
-  const handleClearHandledWaiterCalls = useCallback(() => {
-    const updated = waiterCalls.filter((c) => c.status !== 'handled');
-    setWaiterCalls(updated);
-    saveWaiterCalls(updated);
-    pushToast('Cleared handled alerts', undefined, 'info');
-  }, [waiterCalls, pushToast]);
-
-  const handleSaveMenuItem = useCallback(
-    (item: MenuItem, isNew: boolean) => {
-      const updated = isNew
-        ? [item, ...menu]
-        : menu.map((m) => (m.id === item.id ? item : m));
-      setMenu(updated);
-      saveMenu(updated);
-      pushToast(
-        isNew ? 'Dish added to menu' : 'Dish updated',
-        item.name,
-        'success'
-      );
-    },
-    [menu, pushToast]
-  );
-
-  const handleDeleteMenuItem = useCallback(
-    (id: string) => {
-      const target = menu.find((m) => m.id === id);
-      const updated = menu.filter((m) => m.id !== id);
-      setMenu(updated);
-      saveMenu(updated);
-      pushToast('Dish removed', target?.name, 'info');
-    },
-    [menu, pushToast]
-  );
-
-  const handleToggleMenuAvailability = useCallback(
-    (id: string) => {
-      const updated = menu.map((m) =>
-        m.id === id ? { ...m, available: !m.available } : m
-      );
-      setMenu(updated);
-      saveMenu(updated);
-      const target = updated.find((m) => m.id === id);
-      if (target) {
-        pushToast(
-          target.available ? 'Dish marked Available' : 'Dish marked Sold Out',
-          target.name,
-          'info'
-        );
-      }
-    },
-    [menu, pushToast]
-  );
-
-  const handleAddTable = useCallback(
-    (table: TableInfo) => {
-      const updated = [...tables, table].sort((a, b) => a.code.localeCompare(b.code));
-      setTables(updated);
-      saveTables(updated);
-      pushToast(`${table.label} added`, `${table.zone} · ${table.seats} seats`, 'success');
-    },
-    [tables, pushToast]
-  );
-
-  const handleRemoveTable = useCallback(
-    (code: string) => {
-      if (tables.length <= 1) return;
-      const updated = tables.filter((t) => t.code !== code);
-      setTables(updated);
-      saveTables(updated);
-      if (tableCode === code) setTableCode(null);
-      pushToast(`Table ${code} removed`, undefined, 'info');
-    },
-    [tables, tableCode, pushToast]
-  );
-
-  const handleResetDemo = useCallback(() => {
-    const fresh = resetAllDemoData();
-    setMenu(fresh.menu);
-    setTables(fresh.tables);
-    setOrders(fresh.orders);
-    setWaiterCalls(fresh.waiterCalls);
-    setCooldownRemaining(0);
-    pushToast('Demo data restored', 'Sample orders, waiter calls, and menu reset.', 'success');
-  }, [pushToast]);
-
-  return (
-    <>
-      <DemoBadge isAdmin={isAdmin} onToggleAdmin={toggleAdminRoute} />
-
-      {isAdmin ? (
-        <AdminDashboard
-          isAuthenticated={isAdminAuthed}
-          onLogin={handleAdminLogin}
-          onLogout={handleAdminLogout}
-          onExitToCustomer={(code) => {
-            if (code) {
-              navigateToTable(code);
-            } else if (tableCode) {
-              navigateToTable(tableCode);
-            } else {
-              navigateToTablePicker();
-            }
-          }}
-          menu={menu}
-          tables={tables}
-          orders={orders}
-          waiterCalls={waiterCalls}
-          onUpdateOrderStatus={handleUpdateOrderStatus}
-          onUpdateWaiterCallStatus={handleUpdateWaiterCallStatus}
-          onClearHandledWaiterCalls={handleClearHandledWaiterCalls}
-          onSaveMenuItem={handleSaveMenuItem}
-          onDeleteMenuItem={handleDeleteMenuItem}
-          onToggleMenuAvailability={handleToggleMenuAvailability}
-          onAddTable={handleAddTable}
-          onRemoveTable={handleRemoveTable}
-          onResetDemo={handleResetDemo}
-          onNotify={pushToast}
-        />
-      ) : tableCode ? (
-        <CustomerMenuView
-          tableCode={tableCode}
-          tableInfo={activeTableInfo}
-          menu={menu}
-          tableOrders={activeTableOrders}
-          cooldownRemaining={cooldownRemaining}
-          onCallWaiter={handleCallWaiter}
-          onPlaceOrder={handlePlaceOrder}
-          onClearTableParam={navigateToTablePicker}
-          onOpenAdmin={navigateToAdmin}
-        />
-      ) : (
-        <TablePickerView
-          tables={tables}
-          onSelectTable={navigateToTable}
-          onOpenAdmin={navigateToAdmin}
-        />
-      )}
-
-      <ToastStack toasts={toasts} onDismiss={dismissToast} />
-    </>
-  );
+import {useEffect,useMemo,useState} from 'react';
+const IMG=['photo-1631515243349-e0cb75fb8d3a','photo-1585937421612-70a008356fbe','photo-1563379091339-03b21ab4a4f8','photo-1606491956689-2ea866880c84','photo-1599487488170-d11ec9c172f0','photo-1555939594-58d7cb561ad1','photo-1567188040759-fb8a883dc6d8','photo-1546833999-b9f581a1996d','photo-1565557623262-b51c2513a641','photo-1574484284002-952d92456975','photo-1601050690597-df0568f70950','photo-1610057099443-fde8c4d50f91','photo-1589302168068-964664d93dc0','photo-1626132647523-66f5bf380027','photo-1504674900247-0877df9cc836','photo-1540189549336-e6e99c629fe0','photo-1551024506-0bccd828d307','photo-1544145945-f90425340c7e'];
+const NAMES=['Chicken Tikka','Butter Chicken','Chicken Biryani','Mutton Karahi','Seekh Kebab','BBQ Platter','Paneer Tikka','Grilled Fish','Daal Makhani','Palak Paneer','Samosa Plate','Chicken Wings','Beef Biryani','Chicken Handi','Mixed Grill','Garden Salad','Gulab Jamun','Mint Margarita'];
+const CATS=['BBQ & Grill','Karahi & Curries','Biryani & Rice','Karahi & Curries','BBQ & Grill','BBQ & Grill','Starters','BBQ & Grill','Karahi & Curries','Karahi & Curries','Starters','Starters','Biryani & Rice','Karahi & Curries','BBQ & Grill','Starters','Desserts & Drinks','Desserts & Drinks'];
+const seedMenu=NAMES.map((n,i)=>({id:i+1,name:n,cat:CATS[i],price:250+((i*137)%1400),img:'https://images.unsplash.com/'+IMG[i]+'?auto=format&fit=crop&w=700&q=80',desc:'Signature Lahore recipe, fresh spices, served hot.',available:true}));
+const seedOrders=[{id:'ZD-1001',channel:'Online',customer:'Ali Raza',table:'-',items:'Chicken Biryani x2',total:1450,status:'Preparing'},{id:'ZD-1002',channel:'QR Table',customer:'Table 03',table:'03',items:'Mutton Karahi x1, Naan x4',total:2100,status:'Pending'},{id:'ZD-1003',channel:'POS',customer:'Walk-in',table:'05',items:'BBQ Platter x1',total:2850,status:'Ready'},{id:'ZD-1004',channel:'Online',customer:'Fatima Khan',table:'-',items:'Butter Chicken x1',total:1250,status:'Completed'}];
+const seedCust=[{name:'Ali Raza',phone:'0300-1112233',orders:12,spent:18400},{name:'Fatima Khan',phone:'0321-4455667',orders:8,spent:11250},{name:'Usman Tariq',phone:'0333-7788990',orders:5,spent:7900}];
+const css=`*{box-sizing:border-box}body{margin:0;font-family:Inter,system-ui,sans-serif;background:#14100c;color:#f7ead7}a{color:#f5b942}button{cursor:pointer;border:0;border-radius:999px;padding:10px 16px;background:#f59e0b;color:#1c1206;font-weight:700}button.ghost{background:#2a2118;color:#f7ead7;border:1px solid #57432c}input,select,textarea{width:100%;padding:11px;border-radius:10px;border:1px solid #57432c;background:#211a13;color:#fff;margin:5px 0}.wrap{max-width:1180px;margin:auto;padding:18px}.badge{position:fixed;z-index:50;top:10px;right:10px;background:#f59e0b;color:#1c1206;padding:8px 12px;border-radius:999px;font-weight:800;font-size:13px;box-shadow:0 8px 30px #0008}.nav{position:sticky;top:0;z-index:40;background:#14100cee;backdrop-filter:blur(10px);border-bottom:1px solid #3a2c1e}.navin{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px 18px;max-width:1180px;margin:auto}.logo{font-family:Georgia,serif;font-size:24px;color:#f5b942;margin-right:auto}.hero{min-height:520px;display:flex;align-items:flex-end;border-radius:28px;overflow:hidden;background:linear-gradient(#0002,#000c),url(https://images.unsplash.com/photo-1631515243349-e0cb75fb8d3a?auto=format&fit=crop&w=1600&q=80) center/cover;padding:42px;margin:18px 0}.hero h1{font-family:Georgia,serif;font-size:clamp(42px,7vw,84px);margin:0}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px}.card{background:#211a13;border:1px solid #3a2c1e;border-radius:20px;padding:16px}.card img{width:100%;height:170px;object-fit:cover;border-radius:14px}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.price{color:#f5b942;font-weight:800;font-size:20px}.pill{background:#3a2c1e;padding:5px 10px;border-radius:999px;font-size:13px}.table{width:100%;border-collapse:collapse}.table td,.table th{padding:10px;border-bottom:1px solid #3a2c1e;text-align:left}.kpi{font-size:34px;color:#f5b942;font-weight:900}.bar{height:14px;background:#f59e0b;border-radius:99px}@media(max-width:640px){.hero{padding:24px;min-height:430px}.badge{font-size:11px}}@media print{.nav,.badge,button{display:none}}`;
+function load(k:string,d:any){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch{return d}}
+export default function App(){
+const tableParam=new URLSearchParams(location.search).get('table');
+const [view,setView]=useState(location.pathname==='/admin'||location.hash==='#/admin'?'Admin':tableParam?'QR Table':'Website');
+const [menu,setMenu]=useState<any[]>(()=>load('rms-menu',seedMenu));
+const [orders,setOrders]=useState<any[]>(()=>load('rms-orders',seedOrders));
+const [calls,setCalls]=useState<any[]>(()=>load('rms-calls',[{id:1,table:'03',reason:'Need water',status:'Pending'}]));
+const [cust,setCust]=useState<any[]>(()=>load('rms-cust',seedCust));
+const [cart,setCart]=useState<any>({});const [pos,setPos]=useState<any>({});
+const [auth,setAuth]=useState(false);const [pw,setPw]=useState('');const [msg,setMsg]=useState('');
+const [cat,setCat]=useState('All');const [role,setRole]=useState('Owner');const [discount,setDiscount]=useState(0);const [invoice,setInvoice]=useState<any>(null);
+const [form,setForm]=useState({name:'',phone:'',address:'',type:'Delivery'});
+useEffect(()=>{localStorage.setItem('rms-menu',JSON.stringify(menu))},[menu]);
+useEffect(()=>{localStorage.setItem('rms-orders',JSON.stringify(orders))},[orders]);
+useEffect(()=>{localStorage.setItem('rms-calls',JSON.stringify(calls))},[calls]);
+useEffect(()=>{localStorage.setItem('rms-cust',JSON.stringify(cust))},[cust]);
+const cartItems=Object.entries(cart).map(([id,q]:any)=>({...menu.find((m:any)=>m.id==id),qty:q})).filter((x:any)=>x.name);
+const cartTotal=cartItems.reduce((s:any,x:any)=>s+x.price*x.qty,0);
+const posItems=Object.entries(pos).map(([id,q]:any)=>({...menu.find((m:any)=>m.id==id),qty:q})).filter((x:any)=>x.name);
+const posSub=posItems.reduce((s:any,x:any)=>s+x.price*x.qty,0);const posTotal=Math.round((posSub-discount)*1.05);
+const revenue=orders.reduce((s:any,o:any)=>s+o.total,0);
+const add=(id:number)=>setCart((c:any)=>({...c,[id]:(c[id]||0)+1}));
+const place=(channel:string)=>{if(!cartItems.length){setMsg('Add items first');return}const o={id:'ZD-'+(1000+orders.length+1),channel,customer:channel==='QR Table'?('Table '+(tableParam||'01')):(form.name||'Guest'),table:tableParam||'-',items:cartItems.map((x:any)=>x.name+' x'+x.qty).join(', '),total:cartTotal+(form.type==='Delivery'&&channel==='Online'?150:0),status:'Pending'};setOrders([o,...orders]);setCart({});setMsg('Order placed successfully: '+o.id+' — Rs '+o.total)};
+const MenuGrid=({onAdd}:{onAdd:(id:number)=>void})=>(<div><div className='row'>{['All',...Array.from(new Set(menu.map((m:any)=>m.cat)))].map((c:any)=><button key={c} className={cat===c?'':'ghost'} onClick={()=>setCat(c)}>{c}</button>)}</div><br/><div className='grid'>{menu.filter((m:any)=>m.available&&(cat==='All'||m.cat===cat)).map((m:any)=><div className='card' key={m.id}><img src={m.img}/><h3>{m.name}</h3><p>{m.desc}</p><span className='pill'>{m.cat}</span><p className='price'>Rs {m.price}</p><button onClick={()=>onAdd(m.id)}>Add to Cart</button></div>)}</div></div>);
+const CartBox=({channel}:{channel:string})=>(<div className='card'><h2>Your Cart</h2>{cartItems.map((x:any)=><p key={x.id}>{x.name} x{x.qty} — Rs {x.price*x.qty}</p>)}<p className='price'>Total Rs {cartTotal}</p>{channel==='Online'&&<div><input placeholder='Name' onChange={e=>setForm({...form,name:e.target.value})}/><input placeholder='Phone' onChange={e=>setForm({...form,phone:e.target.value})}/><input placeholder='Address' onChange={e=>setForm({...form,address:e.target.value})}/><select onChange={e=>setForm({...form,type:e.target.value})}><option>Delivery</option><option>Takeaway</option></select></div>}<button onClick={()=>place(channel)}>Place Order</button>{msg&&<p>{msg}</p>}</div>);
+const views=['Website','Order Online','QR Table','Admin','KDS','POS','Customers','Staff','Reports'];
+return <div><style>{css}</style><div className='badge'>Demo — Plan 4 Complete RMS Rs 9,000/month</div><div className='nav'><div className='navin'><div className='logo'>Zaiqa Darbar</div>{views.map(v=><button key={v} className={view===v?'':'ghost'} onClick={()=>setView(v)}>{v}</button>)}</div></div><div className='wrap'>
+{view==='Website'&&<div><section className='hero'><div><span className='pill'>Gulberg III, Lahore · 12 PM – 12 AM</span><h1>Zaiqa Darbar Restaurant</h1><p>Complete Restaurant Management System — website, online ordering, QR tables, kitchen, POS and reports in one place.</p><div className='row'><button onClick={()=>setView('Order Online')}>Order Online</button><a href='https://wa.me/923001234567?text=Assalam-o-Alaikum%20Zaiqa%20Darbar' target='_blank'><button className='ghost'>WhatsApp Order</button></a></div></div></section><h2>Complete Menu</h2><MenuGrid onAdd={add}/><div className='grid'><div className='card'><h3>About</h3><p>Premium Pakistani dining in Lahore — BBQ, karahi, biryani and family platters.</p></div><div className='card'><h3>Contact & Hours</h3><p>12-B Main Boulevard, Gulberg III, Lahore<br/>Mon–Sun 12:00 PM–12:00 AM<br/>+92 300 1234567</p><a href='https://maps.google.com/?q=Gulberg+III+Lahore' target='_blank'>Open in Google Maps</a></div><div className='card'><h3>Reviews</h3><p>★★★★★ “Best mutton karahi in Gulberg.” — Ahmed</p><p>★★★★★ “Fast QR table service.” — Sara</p></div></div></div>}
+{view==='Order Online'&&<div><h1>Online Ordering</h1><MenuGrid onAdd={add}/><br/><CartBox channel='Online'/></div>}
+{view==='QR Table'&&<div><h1>QR Table Ordering</h1><div className='card'><h2>{tableParam?('You are at Table '+tableParam):'Scan a table QR code'}</h2><p>Demo tables: {[1,2,3,4,5,6].map(n=><a key={n} href={'?table=0'+n} style={{marginRight:10}}>Table 0{n}</a>)}</p><button onClick={()=>{setCalls([{id:Date.now(),table:tableParam||'01',reason:'Waiter required',status:'Pending'},...calls]);setMsg('Waiter called for Table '+(tableParam||'01'))}}>🔔 Call Waiter</button>{msg&&<p>{msg}</p>}</div><br/><MenuGrid onAdd={add}/><br/><CartBox channel='QR Table'/><h2>Printable QR Codes</h2><div className='grid'>{[1,2,3,4,5,6,7,8].map(n=>{const u=location.origin+location.pathname+'?table=0'+n;return <div className='card' key={n} style={{textAlign:'center'}}><h3>Table 0{n}</h3><img style={{height:180,width:180}} src={'https://api.qrserver.com/v1/create-qr-code/?size=220x220&data='+encodeURIComponent(u)}/><p>{u}</p></div>})}</div><br/><button onClick={()=>window.print()}>Print QR Codes</button></div>}
+{view==='Admin'&&(!auth?<div className='card' style={{maxWidth:460,margin:'60px auto'}}><h1>Central Admin</h1><p>Demo password: <b>admin123</b></p><input type='password' placeholder='Password' value={pw} onChange={e=>setPw(e.target.value)}/><button onClick={()=>pw==='admin123'?setAuth(true):setMsg('Wrong password')}>Login</button>{msg&&<p>{msg}</p>}</div>:<div><h1>Central Admin Dashboard</h1><div className='grid'><div className='card'><div className='kpi'>Rs {revenue}</div>Revenue</div><div className='card'><div className='kpi'>{orders.length}</div>Orders</div><div className='card'><div className='kpi'>{calls.filter((c:any)=>c.status==='Pending').length}</div>Waiter Calls</div><div className='card'><div className='kpi'>{menu.length}</div>Menu Items</div></div><h2>All Orders (Online + QR + POS)</h2><table className='table'><tbody>{orders.map((o:any)=><tr key={o.id}><td>{o.id}<br/><span className='pill'>{o.channel}</span></td><td>{o.customer}<br/>{o.items}</td><td>Rs {o.total}</td><td>{o.status}</td><td><select value={o.status} onChange={e=>setOrders(orders.map((x:any)=>x.id===o.id?{...x,status:e.target.value}:x))}>{['Pending','Accepted','Preparing','Ready','Completed','Rejected'].map(s=><option key={s}>{s}</option>)}</select></td></tr>)}</tbody></table><h2>Waiter Calls</h2>{calls.map((c:any)=><div className='card' key={c.id}>Table {c.table} — {c.reason} — {c.status} <button onClick={()=>setCalls(calls.map((x:any)=>x.id===c.id?{...x,status:'Acknowledged'}:x))}>Acknowledge</button></div>)}<h2>Menu Management (CRUD)</h2><button onClick={()=>setMenu([{id:Date.now(),name:'New Dish',cat:'Starters',price:499,img:seedMenu[0].img,desc:'New item',available:true},...menu])}>+ Add Item</button>{menu.map((m:any)=><div className='row' key={m.id}><input style={{width:220}} value={m.name} onChange={e=>setMenu(menu.map((x:any)=>x.id===m.id?{...x,name:e.target.value}:x))}/><input style={{width:110}} type='number' value={m.price} onChange={e=>setMenu(menu.map((x:any)=>x.id===m.id?{...x,price:+e.target.value}:x))}/><button className='ghost' onClick={()=>setMenu(menu.map((x:any)=>x.id===m.id?{...x,available:!x.available}:x))}>{m.available?'Available':'Hidden'}</button><button className='ghost' onClick={()=>setMenu(menu.filter((x:any)=>x.id!==m.id))}>Delete</button></div>)}<h2>Tables, Reviews & Offers</h2><p>Tables 01–12 active · Review approval on · Offer: Family Platter 15% off (demo)</p><button className='ghost' onClick={()=>setAuth(false)}>Logout</button></div>)}
+{view==='KDS'&&<div><h1>Kitchen Display Screen</h1><div className='grid'>{orders.filter((o:any)=>o.status!=='Completed'&&o.status!=='Rejected').map((o:any)=><div className='card' key={o.id}><h3>{o.id} · {o.channel} {o.table!=='-'?'· Table '+o.table:''}</h3><p>{o.items}</p><span className='pill'>{o.status}</span><br/><br/><button onClick={()=>setOrders(orders.map((x:any)=>x.id===o.id?{...x,status:o.status==='Pending'?'Preparing':'Ready'}:x))}>{o.status==='Pending'?'Start Preparing':'Mark Ready'}</button></div>)}</div></div>}
+{view==='POS'&&<div><h1>POS / Cashier Billing</h1><div className='grid'>{menu.map((m:any)=><button key={m.id} className='ghost' onClick={()=>setPos((p:any)=>({...p,[m.id]:(p[m.id]||0)+1}))}>{m.name}<br/>Rs {m.price}</button>)}</div><div className='card'><h2>Bill</h2>{posItems.map((x:any)=><p key={x.id}>{x.name} x{x.qty} — Rs {x.price*x.qty}</p>)}<label>Discount Rs</label><input type='number' value={discount} onChange={e=>setDiscount(+e.target.value)}/><p>Subtotal Rs {posSub} · Tax 5% · <b className='price'>Total Rs {posTotal}</b></p><div className='row'><button onClick={()=>{const inv={id:'INV-'+Date.now(),items:posItems,total:posTotal,pay:'Cash'};setInvoice(inv);setOrders([{id:inv.id,channel:'POS',customer:'Walk-in',table:'-',items:posItems.map((x:any)=>x.name+' x'+x.qty).join(', '),total:posTotal,status:'Completed'},...orders]);setPos({})}}>Cash Payment</button><button className='ghost' onClick={()=>setInvoice({id:'INV-'+Date.now(),items:posItems,total:posTotal,pay:'Card (demo)'})}>Card Payment (Demo)</button></div>{invoice&&<div><h3>Invoice {invoice.id}</h3>{invoice.items.map((x:any)=><p key={x.id}>{x.name} x{x.qty}</p>)}<p>Total Rs {invoice.total} · {invoice.pay}</p><button onClick={()=>window.print()}>Print Invoice</button></div>}</div></div>}
+{view==='Customers'&&<div><h1>Customer Management</h1><button onClick={()=>setCust([{name:'New Customer',phone:'0300-0000000',orders:0,spent:0},...cust])}>+ Add Customer</button><table className='table'><tbody>{cust.map((c:any,i:number)=><tr key={i}><td>{c.name}</td><td>{c.phone}</td><td>{c.orders} orders</td><td>Rs {c.spent}</td><td><button className='ghost' onClick={()=>setCust(cust.filter((_:any,j:number)=>j!==i))}>Delete</button></td></tr>)}</tbody></table></div>}
+{view==='Staff'&&<div><h1>Staff Roles (Demo)</h1><div className='row'>{['Owner','Manager','Cashier','Waiter','Kitchen'].map(r=><button key={r} className={role===r?'':'ghost'} onClick={()=>setRole(r)}>{r}</button>)}</div><div className='card'><h2>{role}</h2><p>{role==='Owner'?'Full access: Admin, POS, KDS, Reports, Staff':role==='Manager'?'Admin, Orders, Menu, Reports':role==='Cashier'?'POS billing and payments only':role==='Waiter'?'QR table orders and waiter calls':'KDS kitchen queue only'}</p></div></div>}
+{view==='Reports'&&<div><h1>Reports & Sales Summary</h1><div className='grid'><div className='card'><div className='kpi'>Rs {revenue}</div>Total Revenue</div><div className='card'><div className='kpi'>{orders.length}</div>Total Orders</div><div className='card'><div className='kpi'>Rs {orders.length?Math.round(revenue/orders.length):0}</div>Average Order</div></div><h2>Orders by Channel</h2>{['Online','QR Table','POS'].map(ch=>{const n=orders.filter((o:any)=>o.channel===ch).length;return <div key={ch}><p>{ch}: {n}</p><div className='bar' style={{width:Math.max(8,n*60)}}></div></div>})}<h2>Top Items</h2><p>Chicken Biryani · Mutton Karahi · BBQ Platter · Butter Chicken</p></div>}
+<footer style={{padding:'40px 0',opacity:.8}}>Zaiqa Darbar Restaurant, Lahore · Demo data stored locally in your browser.</footer></div></div>;
 }
